@@ -1,0 +1,72 @@
+# Snyk security scan: GitHub Actions, Linux runner
+# Phase 1: report only. Findings never fail the build. A step only fails if the
+# scan itself couldn't run (bad token, wrong org ID, nothing to scan).
+# Start here. Stay in Phase 1 until developers know what Snyk reports and how
+# to fix or ignore an issue, and the existing High and Critical issues on main
+# are triaged. Blocking any earlier stalls PRs on issues nobody has looked at.
+#
+# Setup:
+# 1. In Snyk, an Org Admin creates a service account:
+#    Settings > Service accounts, role: Org Collaborator. Copy the token.
+# 2. In GitHub: Settings > Secrets and variables > Actions
+#    Secrets tab:   SNYK_TOKEN  (the token from step 1)
+#    Variables tab: SNYK_ORG_ID (Snyk: Settings > General > Organization ID)
+#    For Dependabot PRs, add SNYK_TOKEN under Secrets and variables > Dependabot too.
+#
+# Phase 2 (block merges on High and Critical):
+# 1. Delete "|| [ $? -eq 1 ]" from each scan step.
+# 2. Make the snyk job a required check in a branch protection rule for main.
+
+name: Snyk Security Scan
+
+on:
+  push:
+    branches: [main]  # Change if your default branch isn't main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  snyk:
+    # GitHub-hosted Linux runner. For self-hosted runners use [self-hosted, linux]
+    # and make sure they can reach Snyk and have Node and npm installed.
+    runs-on: ubuntu-latest
+    env:
+      SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+      SNYK_ORG_ID: ${{ vars.SNYK_ORG_ID }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Snyk CLI
+        uses: snyk/actions/setup@v1
+
+      - name: Point Snyk at your region
+        # SNYK-US-01 = app.snyk.io. Change if you log in elsewhere:
+        # app.us.snyk.io SNYK-US-02, app.eu.snyk.io SNYK-EU-01, app.au.snyk.io SNYK-AU-01
+        run: snyk config environment SNYK-US-01 --no-check
+
+      # "|| [ $? -eq 1 ]" lets exit code 1 (issues found) pass in Phase 1.
+      # Any other failure means the scan didn't run, so the step still fails.
+      - name: Snyk Code
+        run: snyk code test --org="$SNYK_ORG_ID" --severity-threshold=high || [ $? -eq 1 ]
+
+      # npm. Not using npm? Swap in your install command:
+      #   Yarn: yarn install --frozen-lockfile    pip: pip install -r requirements.txt
+      #   .NET: dotnet restore                    Maven: mvn -B install -DskipTests
+      #   Gradle or Go: delete this step, Snyk resolves them itself
+      - name: Restore dependencies
+        run: npm ci
+
+      - name: Snyk Open Source
+        run: snyk test --all-projects --org="$SNYK_ORG_ID" --severity-threshold=high || [ $? -eq 1 ]
+
+      # Optional: send results to the Snyk UI from main. Uncomment only if this
+      # repo is NOT imported through Snyk's SCM integration, or you'll get
+      # duplicate projects.
+      # - name: Snyk Open Source monitor
+      #   if: github.event_name == 'push'
+      #   run: snyk monitor --all-projects --org="$SNYK_ORG_ID"
+      # - name: Snyk Code report
+      #   if: github.event_name == 'push'
+      #   run: snyk code test --org="$SNYK_ORG_ID" --report --project-name="$GITHUB_REPOSITORY" || [ $? -eq 1 ]
